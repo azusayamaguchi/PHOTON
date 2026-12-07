@@ -11,12 +11,12 @@ cost_model.py と同じ生成スケジュールを実装し、実測時間から
 shortcut: RoPE は省略（コストは小さく、重み値に依存しない）。位置依存の品質評価（層3）では必要。
 """
 import argparse
-import ctypes
 import csv
 import os
 import sys
 import json
 import platform
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +27,7 @@ import torch.nn.functional as F
 
 import cost_model as cm
 
+OPENBLAS = "BLAS_INFO=open" in torch.__config__.show()
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data/results"
 D, V, C1, C2, R, MB = cm.D, cm.V, cm.C1, cm.C2, cm.R, cm.B
@@ -184,28 +185,12 @@ def check():
     print("check OK")
 
 
-def _openblas():
-    """torch が読み込んだ OpenBLAS（無ければ None）。torch.set_num_threads は OpenBLAS のスレッド数を変えない。"""
-    if "BLAS_INFO=open" not in torch.__config__.show():
-        return None
-    cands = [None] + sorted(str(f) for d in (Path(torch.__file__).parent / "lib", Path(sys.prefix) / "lib")
-                            for f in d.glob("libopenblas*") if f.suffix in (".dylib", ".so") or ".so." in f.name)
-    for c in cands:
-        try:
-            lib = ctypes.CDLL(c)
-            lib.openblas_set_num_threads, lib.openblas_get_num_threads
-            return lib
-        except (OSError, AttributeError):
-            pass
-    raise RuntimeError("BLAS は OpenBLAS だが libopenblas が見つからない。OPENBLAS_NUM_THREADS で1条件ずつ実行すること")
-
-
 def set_threads(t):
+    """OpenBLAS のスレッド数は torch.set_num_threads で変わらず、ctypes 経由も効かなかった（M3 実測）。
+    起動時の OPENBLAS_NUM_THREADS だけが効くので、main がスレッド数ごとに別プロセスで再実行する。"""
     torch.set_num_threads(t)
-    lib = _openblas()
-    if lib is not None:
-        lib.openblas_set_num_threads(t)
-        assert lib.openblas_get_num_threads() == t, (t, lib.openblas_get_num_threads())
+    if OPENBLAS:
+        assert os.environ.get("OPENBLAS_NUM_THREADS") == str(t), (t, os.environ.get("OPENBLAS_NUM_THREADS"))
 
 
 def best(f, reps=5):
@@ -293,9 +278,21 @@ def main():
     ap.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
     args = ap.parse_args()
 
+    if OPENBLAS and not args.check and [os.environ.get("OPENBLAS_NUM_THREADS")] != [str(t) for t in args.threads]:
+        i = sys.argv.index("--threads") if "--threads" in sys.argv else len(sys.argv)
+        j = i + 1
+        while j < len(sys.argv) and sys.argv[j].isdigit():
+            j += 1
+        rest = sys.argv[1:i] + sys.argv[j:]
+        for t in args.threads:
+            subprocess.run([sys.executable, __file__, *rest, "--threads", str(t)], check=True,
+                           env={**os.environ, "OPENBLAS_NUM_THREADS": str(t)})
+        return
+
     env = {"torch": torch.__version__, "platform": platform.platform(),
            "processor": platform.processor(), "flush_denormal": torch.set_flush_denormal(True),
-           "config": torch.__config__.show()}
+           "config": torch.__config__.show(),
+           "OPENBLAS_NUM_THREADS": os.environ.get("OPENBLAS_NUM_THREADS")}
     if args.check:  # 検査は計測ではないので実行環境の記録を上書きしない
         check()
         return

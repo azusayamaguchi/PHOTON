@@ -36,3 +36,18 @@
 - 結論：`torch.set_num_threads` は OpenBLAS のスレッド数を変えない。したがって修正前の ceilings と試行実行の threads 列は、BLAS が実際に使ったスレッド数を表していない。
 - 修正：`set_threads()` を追加し、torch のスレッド数を設定すると同時に `openblas_set_num_threads` も呼ぶようにした。設定後に `openblas_get_num_threads` で値を読み戻して確認する。libopenblas が見つからない場合はエラーで止まる。Mac では未検証で、Linux（MKL）では OpenBLAS を介さない経路だけ確認した。
 - 帯域の上限：a.sum による read は 1/2/4 スレッドで 64 GB/s のまま伸びなかった。一方、GEMV（436 MB）は多スレッドで 100 GB/s に達した（M3 の公称値は 102.4 GB/s）。そこで summarize.py では decode の帯域上限を max(read, gemv) とする（列名は dec_bw_frac_dram）。
+
+## 2026-12-07 スレッド制御の再修正
+
+- 観測（Mac）：ctypes から `openblas_set_num_threads` を呼ぶ修正を入れても、threads=1 の gemm4096 は 494 GFLOP/s のままだった。読み戻しの assert は通っていた。torch が使う OpenBLAS とは別のインスタンスを操作していたと推定している（未確認）。
+- 環境変数で制御した場合の ceilings（Mac）：
+
+| OPENBLAS_NUM_THREADS | read | copy | gemm4096 | gemv |
+|---|---|---|---|---|
+| 1 | 65.1 GB/s | 81.3 GB/s | 114.6 GFLOP/s | 61.7 GB/s |
+| 2 | 68.0 GB/s | 91.3 GB/s | 224.5 GFLOP/s | 92.4 GB/s |
+| 4 | 68.0 GB/s | 90.5 GB/s | 435.8 GFLOP/s | 91.2 GB/s |
+
+  GEMM はスレッド数にほぼ比例した。GEMV は 2スレッドで約92 GB/s に飽和した。
+- 修正：ctypes による制御をやめた。OpenBLAS の build では、main がスレッド数ごとに `OPENBLAS_NUM_THREADS=t` を付けて自分自身を別プロセスで実行し直す。`set_threads()` は環境変数とスレッド数が一致していることを assert で確かめる。env_cpu.json に OPENBLAS_NUM_THREADS を記録する。
+- 未説明の観測：環境変数を付けずに threads=1 とした実行で、GEMV が 142.8 GB/s になった。436 MB の行列なのに M3 の公称 DRAM 帯域 102.4 GB/s を上回る。原因は分かっていない。この行は破棄し、上限には使わない。
