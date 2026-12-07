@@ -17,6 +17,7 @@ import os
 import sys
 import json
 import platform
+import re
 import subprocess
 import time
 from datetime import datetime
@@ -28,7 +29,10 @@ import torch.nn.functional as F
 
 import cost_model as cm
 
-OPENBLAS = "BLAS_INFO=open" in torch.__config__.show()
+BLAS = re.search(r"BLAS_INFO=(\w+)", torch.__config__.show()).group(1)  # open / accelerate / mkl など
+# BLAS 独自のスレッド数は起動時の環境変数でしか確実に効かない（OpenBLAS で確認、Accelerate は vecLib の変数）
+BLAS_ENV = {"open": "OPENBLAS_NUM_THREADS", "accelerate": "VECLIB_MAXIMUM_THREADS"}.get(BLAS)
+TAG = "" if BLAS == "open" else f"_{BLAS}"  # OpenBLAS 以外の結果は別ファイルに書く（列構成は同じ）
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data/results"
 D, V, C1, C2, R, MB = cm.D, cm.V, cm.C1, cm.C2, cm.R, cm.B
@@ -188,10 +192,10 @@ def check():
 
 def set_threads(t):
     """OpenBLAS のスレッド数は torch.set_num_threads で変わらず、ctypes 経由も効かなかった（M3 実測）。
-    起動時の OPENBLAS_NUM_THREADS だけが効くので、main がスレッド数ごとに別プロセスで再実行する。"""
+    起動時の環境変数（BLAS_ENV）だけが効くので、main がスレッド数ごとに別プロセスで再実行する。"""
     torch.set_num_threads(t)
-    if OPENBLAS:
-        assert os.environ.get("OPENBLAS_NUM_THREADS") == str(t), (t, os.environ.get("OPENBLAS_NUM_THREADS"))
+    if BLAS_ENV:
+        assert os.environ.get(BLAS_ENV) == str(t), (BLAS_ENV, t, os.environ.get(BLAS_ENV))
 
 
 def best(f, reps=5):
@@ -220,7 +224,7 @@ def ceilings(threads):
             "gemv_gbs": w.numel() * 4 / best(lambda: F.linear(v, w), 50) / 1e9,
         })
         print(rows[-1])
-    write(OUT / "ceilings_cpu.csv", rows)
+    write(OUT / f"ceilings_cpu{TAG}.csv", rows)
 
 
 @torch.inference_mode()
@@ -236,7 +240,7 @@ def rows_sweep(threads):
             out.append({"threads": t, "rows": r, "gbs": w.numel() * 4 / s / 1e9,
                         "gflops": 2 * r * w.numel() / s / 1e9})
             print(out[-1])
-    write(OUT / "rows_cpu.csv", out)
+    write(OUT / f"rows_cpu{TAG}.csv", out)
 
 
 def write(path, rows):
@@ -278,7 +282,7 @@ def bench(args):
                             "dec_gflops_eff": dec[0] / dt / 1e9,
                         }
                         print(row)
-                        write(OUT / "bench_cpu.csv", [row])
+                        write(OUT / f"bench_cpu{TAG}.csv", [row])
             del m
 
 
@@ -296,7 +300,7 @@ def main():
     ap.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
     args = ap.parse_args()
 
-    if OPENBLAS and not args.check and [os.environ.get("OPENBLAS_NUM_THREADS")] != [str(t) for t in args.threads]:
+    if BLAS_ENV and not args.check and [os.environ.get(BLAS_ENV)] != [str(t) for t in args.threads]:
         i = sys.argv.index("--threads") if "--threads" in sys.argv else len(sys.argv)
         j = i + 1
         while j < len(sys.argv) and sys.argv[j].isdigit():
@@ -304,18 +308,18 @@ def main():
         rest = sys.argv[1:i] + sys.argv[j:]
         for t in args.threads:
             subprocess.run([sys.executable, __file__, *rest, "--threads", str(t)], check=True,
-                           env={**os.environ, "OPENBLAS_NUM_THREADS": str(t)})
+                           env={**os.environ, BLAS_ENV: str(t)})
         return
 
     env = {"torch": torch.__version__, "platform": platform.platform(),
            "processor": platform.processor(), "flush_denormal": torch.set_flush_denormal(True),
            "config": torch.__config__.show(),
-           "OPENBLAS_NUM_THREADS": os.environ.get("OPENBLAS_NUM_THREADS")}
+           "blas": BLAS, "blas_threads_env": BLAS_ENV and os.environ.get(BLAS_ENV)}
     if args.check:  # 検査は計測ではないので実行環境の記録を上書きしない
         check()
         return
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "env_cpu.json").write_text(json.dumps(env, indent=1))
+    (OUT / f"env_cpu{TAG}.json").write_text(json.dumps(env, indent=1))
     if args.ceilings:
         ceilings(args.threads)
     elif args.rows:

@@ -84,3 +84,9 @@
 - 未確認：
   - r≥2 で帯域が落ちるのが OpenBLAS 固有の性質か。Linux の MKL でも r=4 で 50 GB/s から 22 GB/s に下がったので、OpenBLAS に限らない可能性がある。
   - Accelerate（AMX）や bf16 で同じことが起きるか。
+
+## 2026-12-07 BLAS を切り替えて計測する準備
+
+- bench_cpu.py は、torch の build の BLAS_INFO を読んで BLAS を判別するようにした。OpenBLAS 以外の結果は、ファイル名に `_<blas>` を付けた別ファイル（例：rows_cpu_accelerate.csv）に書く。env_cpu*.json には blas と、スレッド数を指定した環境変数の値を記録する。
+- スレッド制御は、OpenBLAS では OPENBLAS_NUM_THREADS、Accelerate では VECLIB_MAXIMUM_THREADS を使い、スレッド数ごとに別プロセスで実行する。VECLIB_MAXIMUM_THREADS が AMX 経路にも効くかは未確認である。ceilings の gemm がスレッド数に応じて変わるかで判断する。
+- Accelerate 版の torch は、conda とは別の venv に pip で入れる。PyPI の macOS arm64 wheel が Accelerate を使うかは未確認なので、BLAS_INFO で確かめる。conda-forge で libblas を実行時に差し替える方式は、BLAS_INFO が実際に使われる BLAS を表さないので使わない。
