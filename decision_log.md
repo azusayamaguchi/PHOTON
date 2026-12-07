@@ -226,3 +226,19 @@
   3つの出力が一致することを assert で確かめる。出力先は data/results/attn_cpu{TAG}.csv。
 - 判定基準（事前に固定する）：Mac（OpenBLAS、threads=4）の ctx≥2048 で、grouped が sdpa より20%以上速ければ、「enable_gqa の経路は KV 読み出しを減らしきれていない」と判断する。その場合は bench の decode（n=1、kv≠h）を grouped に切り替え、vanilla_GQA8 を再計測する（提案）。
 - 参考（Linux、MKL、threads=4、計測対象ではない）：ctx=4224、B=1 で、MHA の sdpa は 34.8 ms、GQA8 は sdpa 24.1 ms、grouped 11.6 ms、repeat 210.5 ms だった。enable_gqa は repeat ほど KV を展開してはいないが、grouped の約2倍の時間がかかった。KV が 1/4 なら MHA の 1/4 の時間（約8.7 ms）が期待されるのに対し、grouped は MHA の 1/3 だった。
+
+## 2026-12-07 --attn の結果（Mac、OpenBLAS、threads=4）と GQA の decode 実装の変更
+
+- KV から見た実効帯域（GB/s）と時間：
+
+| kv_heads | B | ctx | sdpa | grouped | repeat |
+|---|---|---|---|---|---|
+| 32（MHA） | 1 | 2048 / 4224 | 64.6 / 66.1（6.76 / 13.61 ms） | ― | ― |
+| 8 | 1 | 2048 / 4224 | 32.7 / 29.7（3.33 / 7.56 ms） | 48.3 / 51.8（2.26 / 4.34 ms） | 8.1 / 5.7 |
+| 8 | 4 | 2048 / 4224 | 37.1 / 31.9（11.77 / 28.16 ms） | 53.7 / 54.5（8.12 / 16.51 ms） | 5.5 / 5.3 |
+
+- 判定：事前に決めた基準（ctx≥2048 で grouped が sdpa より20%以上速い）を満たした。時間の短縮は 31〜43% だった。enable_gqa の経路は KV を全ヘッド分に複製してはいない（repeat はさらに4〜9倍遅い）が、KV の実効帯域が MHA の約半分にとどまる。
+- 変更：Layer.forward で decode（n=1）かつ kv≠h のときは、grouped の方式（g 個のクエリヘッドを長さ g のクエリ列として1回の SDPA に渡す）を使う。prefill と MHA は変更しない。`--check`（GQA で KV キャッシュを使って逐次計算した結果が一括計算と一致すること）が通ることを確認した。
+- 参考（Linux、MKL、gen=32、reps=1、計測対象ではない）：vanilla_GQA8 の ms/token が prompt 128 から 4096 までに増える量は、変更前は +67.8 ms、変更後は +16.1 ms になった。同じ実行での vanilla_MHA の増分は +93.3 ms と +53.7 ms で、実行ごとのばらつきが大きい。
+- 未解決：変更前の bench では GQA8 の ms/token の増分（Mac で +13.2 ms）が、--attn の sdpa から見込まれる増分（約 +7.2 ms）を上回っていた。bench では KV キャッシュのスライスが非連続であることなど、microbenchmark との違いがある。今回の変更後に再計測した増分で判断する。
+- 次：bench_cpu.csv から変更前の vanilla_GQA8 の行を除き、vanilla_GQA8 だけを PF/DE と系列長スイープで再計測する。

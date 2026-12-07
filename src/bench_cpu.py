@@ -63,8 +63,15 @@ class Layer(nn.Module):
         vc[:, :, pos:pos + n] = self.v(h).view(r, n, self.kv, self.hd).transpose(1, 2)
         # pos==0 は is_causal で同値（明示マスクだと CPU で遅い経路に落ち prefill を過小評価する）
         mask = None if n == 1 or pos == 0 else torch.ones(n, pos + n, dtype=torch.bool).tril(pos)
-        a = F.scaled_dot_product_attention(q, kc[:, :, :pos + n], vc[:, :, :pos + n], attn_mask=mask,
-                                           is_causal=n > 1 and pos == 0, enable_gqa=self.kv != self.h)
+        k, v = kc[:, :, :pos + n], vc[:, :, :pos + n]
+        if n == 1 and self.kv != self.h:
+            # GQA の decode は KV を共有する g ヘッドを長さ g のクエリ列として渡す。enable_gqa 経路は
+            # KV 読み出しが減りきらない（Mac 実測 ctx≥2048 で 31〜43% 遅い、decision_log 参照）
+            g = self.h // self.kv
+            a = F.scaled_dot_product_attention(q.reshape(r, self.kv, g, self.hd), k, v).reshape(r, self.h, 1, self.hd)
+        else:
+            a = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=n > 1 and pos == 0,
+                                               enable_gqa=self.kv != self.h)
         x = x + self.o(a.transpose(1, 2).reshape(r, n, -1))
         h = self.n2(x)
         return x + self.down(F.silu(self.gate(h)) * self.up(h))
