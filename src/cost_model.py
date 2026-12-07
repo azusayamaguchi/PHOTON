@@ -12,6 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 BYTES = 2  # bf16
+ROWS = None  # dict を入れると decode の重みbytes を GEMM 行数ごとに集計する（形状を考慮した予測用）
+
+
+def _by_rows(rows, nbytes):
+    if ROWS is not None:
+        ROWS[rows] = ROWS.get(rows, 0) + nbytes
 
 
 @dataclass(frozen=True)
@@ -35,6 +41,7 @@ class Stack:
         """rows本のクエリを1回のGEMMで処理。各クエリは長さctxのKVを読む。"""
         L = self.n_layers
         flops = L * (2 * rows * self.layer_params + 4 * rows * ctx * self.d)  # QK^T と AV
+        _by_rows(rows, L * self.layer_params * BYTES)
         return flops, L * self.layer_params * BYTES, L * rows * ctx * 2 * self.kv_dim * BYTES
 
     def prefill(self, n, batch):
@@ -48,6 +55,7 @@ class Stack:
 
 
 def linear(rows, d_in, d_out):
+    _by_rows(rows, d_in * d_out * BYTES)
     return 2 * rows * d_in * d_out, d_in * d_out * BYTES, 0
 
 
@@ -65,6 +73,8 @@ B = C1 * C2                      # メタコンテキスト長
 
 def vanilla(stack, prompt, gen, batch):
     pf = add(stack.prefill(prompt, batch), linear(batch, D, V))
+    if ROWS is not None:
+        ROWS.clear()  # prefill 分を除き decode だけを残す
     dec = (0, 0, 0)
     for t in range(prompt + 1, prompt + gen):  # 最初の1トークンはprefillのLM headで出る
         dec = add(dec, stack.step(batch, t))
@@ -77,6 +87,8 @@ def photon(prompt, gen, batch, recgen):
     m1, m2 = prompt // C1, prompt // B
     pf = add(PH.prefill(m1, batch), linear(batch * m2, C2 * D, D))  # Enc1 → chunker2
     pf = add(pf, PH.prefill(m2, batch))                              # Enc2
+    if ROWS is not None:
+        ROWS.clear()  # prefill 分を除き decode だけを残す
     dec = (0, 0, 0)
     for g in range(gen // B):
         t = prompt + g * B  # この時点で確定しているトークン数
@@ -100,6 +112,13 @@ def photon(prompt, gen, batch, recgen):
 
 
 def self_check():
+    # decode の行数別重みbytes の合計 = decode 重みbytes
+    global ROWS
+    for f in (lambda: vanilla(VANILLA["MHA"], 64, 32, 4), lambda: photon(64, 32, 4, False)):
+        ROWS = {}
+        _, dec, _ = f()
+        assert sum(ROWS.values()) == dec[1], (ROWS, dec)
+    ROWS = None
     # 表4: Vanilla 600M Transformer Blocks = 504,418,304（norm分のずれのみ許容）
     assert abs(16 * VANILLA["MHA"].layer_params - 504_418_304) / 504_418_304 < 1e-3
     # 表10: Ctx Encoder (4層) = 126,106,240

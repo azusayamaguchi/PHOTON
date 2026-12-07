@@ -9,6 +9,7 @@ cost_model.py と同じ生成スケジュールを実装し、実測時間から
   python src/bench_cpu.py --rows --threads 1 2 4  # 細長い GEMM（行数 1〜16）の実効帯域
   python src/bench_cpu.py --tiles --threads 4      # 重みをタイル分割した細長い GEMM（packing 仮説の検証）
   python src/bench_cpu.py --reps 3 --batches 1 4  # 本計測
+  python src/bench_cpu.py --reps 3 --batches 1 4 --prompts 128 512 2048 4096 --gen 128  # 系列長スイープ
 
 shortcut: RoPE は省略（コストは小さく、重み値に依存しない）。位置依存の品質評価（層3）では必要。
 """
@@ -278,7 +279,10 @@ def write(path, rows):
 def bench(args):
     dtype = getattr(torch, args.dtype)
     cm.BYTES = torch.empty(0, dtype=dtype).element_size()  # 予測を計測と同じ精度で出す
-    regimes = {k: v for k, v in {"PF": (2048, 128), "DE": (128, 2048)}.items() if k in args.regimes}
+    if args.prompts:  # 系列長スイープ: 生成長を固定してプロンプト長だけ変える
+        regimes = {f"P{p}G{args.gen}": (p, args.gen) for p in args.prompts}
+    else:
+        regimes = {k: v for k, v in {"PF": (2048, 128), "DE": (128, 2048)}.items() if k in args.regimes}
     for t in args.threads:
         set_threads(t)
         for name in args.models:
@@ -315,6 +319,8 @@ def main():
     ap.add_argument("--tiles", action="store_true")
     ap.add_argument("--models", nargs="+", default=list(MODELS))
     ap.add_argument("--regimes", nargs="+", default=["PF", "DE"])
+    ap.add_argument("--prompts", nargs="+", type=int, help="系列長スイープ（regime 名は P{prompt}G{gen}）")
+    ap.add_argument("--gen", type=int, default=128)
     ap.add_argument("--batches", nargs="+", type=int, default=[1, 4])
     ap.add_argument("--threads", nargs="+", type=int, default=[4])
     ap.add_argument("--reps", type=int, default=3)

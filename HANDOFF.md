@@ -82,7 +82,9 @@ PHOTON/
    - 結果：GEMV から細長い GEMM（r≥2）に移ると実効帯域が r=1 の約45%に下がる。OpenBLAS と Accelerate（Mac）、MKL（Linux、参考値）のすべてで観測した。PHOTON は B=1 でも Dec1 が4行、prefix が2行の細長い GEMM になる。packing による DRAM 往復の増加を原因とする仮説は、事前に決めた基準で棄却した（decision_log 参照）。
 5'. rows スイープ（`python src/bench_cpu.py --rows --threads 1 2 4`）と Roofline 図（`python src/summarize.py && python src/roofline.py`、出力は data/results/roofline_cpu.png）を Mac で実行した。r=1 では 74 GB/s だが、r≥2 では 25〜31 GB/s に下がる。PHOTON の B=1 decode（32 GB/s）は r=2〜4 の値と一致した。
 6'. 結論（2026-12-07 確定）：行列の形状に依存しない単一の Roofline（DRAM 帯域 × 演算強度）では、PHOTON の decode 性能を予測できない。細長い GEMM で性能が下がる原因の解明（BLAS 内部の調査）はここで打ち切る。研究の主題から外れるためである。
-7'. 次の候補（提案、未決定）：(a) 形状を考慮した予測。各 GEMM の時間を「bytes ÷ その行数での rows スイープの帯域」で見積もって合計し、decode の実測と比べる。単一 Roofline に対する改善幅を示す。(b) `--dtype bfloat16` で計測する。(c) Eddie/Dawn で計測する。(d) 層3の設計。
+7'. 形状を考慮した予測（完了）：PHOTON の decode 速度比の予測は、通常の Roofline では 6.6〜11.8倍、形状考慮では 3.5〜7.5倍になった。実測は 3.3〜7.4倍である（decision_log 参照）。
+8'. 系列長スイープ（実装済み、Mac では未実行）：`python src/bench_cpu.py --reps 3 --batches 1 4 --prompts 128 512 2048 4096 --gen 128` を実行し、続けて `python src/summarize.py` を実行する。
+9'. 以降の候補（提案、未決定）：(b) `--dtype bfloat16` で計測する。(c) Eddie/Dawn で計測する。(d) 層3の設計。
 6. Roofline 図を描く。上限は実測値を使う。
 7. 以降の候補（未決定）
    - 学習済み重みとランダム重みで計測値が一致するかの検証

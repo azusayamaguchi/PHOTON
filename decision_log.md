@@ -147,3 +147,40 @@
 - 結論：行列の形状に依存しない単一の Roofline では、PHOTON の decode 性能を十分に予測できない。細長い GEMM が遅い原因は、この研究の範囲では解明しない。
 - 主張の範囲：Mac M3 での OpenBLAS と Accelerate、fp32 の結果である。MKL の結果は別の機械での参考値である。
 - 検証案 (i)（転置済みレイアウト）と (ii)（タイルごとの GEMV）は実施しない。`--tiles` の実装は記録として残す。
+
+## 2026-12-07 形状を考慮した decode 予測（予測モデルの改善）
+
+- 目的：原因の解明ではなく、予測の改善である。BW_eff(r) は独立に測った microbenchmark（rows_cpu.csv、OpenBLAS、threads=4）の値をそのまま使い、PHOTON の実測に合わせた調整はしない。
+- 予測式：
+  - 通常の Roofline：t = (W + KV) / BW_dram。BW_dram = max(read, gemv) = 80.2 GB/s とする。
+  - 形状考慮：t = Σ_r W_r / BW_eff(r) + KV / BW_dram。W_r は層1のモデルで、decode の重み bytes を GEMM の行数 r ごとに集計したものである（cost_model.ROWS）。
+  - BW_eff(r) には、測定した行数のうち r 以下で最大のものの値を使う。r>16 では r=16 の値を使う（shortcut）。
+  - KV の読み出しは、どちらの式でも BW_dram で割る。
+- 実装：
+  - cost_model.py は、ROWS に dict を入れると decode の重み bytes を行数ごとに集計する。self_check で、行数ごとの合計が decode の重み bytes と一致することを確認している。
+  - summarize.py に、pred_dec_s_roofline、pred_dec_s_shape、err_roofline、err_shape、dec_speedup_pred_shape の列を追加した。fp32 の行だけを対象とする。
+- 結果（Mac、OpenBLAS、fp32、threads=4。誤差 = 予測/実測 − 1）：
+
+| 条件 | 通常の Roofline の誤差 | 形状考慮の誤差 |
+|---|---|---|
+| PHOTON、B=1 | −59〜−61% | −17〜−20% |
+| PHOTON、B=4 | −75〜−77% | −27〜−34% |
+| Vanilla、B=1 | −21〜−31% | −16〜−26% |
+| Vanilla、B=4 | −60〜−76% | −25〜−42% |
+
+  vanilla_MHA に対する decode 速度比：
+
+| 条件 | 実測 | 通常の Roofline | 形状考慮 |
+|---|---|---|---|
+| PHOTON、B=1 | 3.28〜4.14 | 6.55〜7.91 | 3.45〜4.19 |
+| PHOTON、B=4 | 6.23〜7.38 | 8.22〜11.82 | 5.96〜7.54 |
+
+- 観測：形状を考慮すると、PHOTON の速度比の予測誤差は ±10% 以内（+5〜−10%）に縮まった。GQA8 の速度比は +8〜+22% の過大評価が残った。絶対時間は、形状を考慮しても全条件で過小評価（−16〜−42%）のままである。層1で無視した項（活性値、norm、softmax、カーネル呼び出しのオーバーヘッド）と、KV 読み出しの実効帯域が考えられるが、検証していない。比をとるとこの共通の偏りが打ち消し合うと推論している。
+- 結論：単一の Roofline では、PHOTON の decode 速度比が約2倍に過大評価される。独立に測った形状別の実効帯域を使えば、速度比は実測と整合する。
+
+## 2026-12-07 系列長スイープの設計
+
+- 目的：生成長を固定してプロンプト長だけを変え、系列長の効果を分離する。PF と DE ではプロンプト長と生成長が同時に変わっていたためである。
+- 条件：prompt = 128、512、2048、4096、gen = 128、B = 1、4、4モデル、reps = 3、fp32、OpenBLAS、threads=4。regime の名前は P{prompt}G{gen} とし、bench_cpu.csv に追記する（列の構成は変えない）。
+- 測定・集計する項目：prefill 時間、decode 時間、KV 容量（解析値、kv_gib）、予測誤差（通常の Roofline と形状考慮の両方）、vanilla_MHA に対する速度比。
+- メモリの見積もり：B=4、prompt 4096 の vanilla_MHA は、KV だけで fp32 で約3.6 GB になる（16 GB の機械で実行可能と判断した）。
