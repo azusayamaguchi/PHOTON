@@ -63,3 +63,24 @@
 - `bench_cpu.py --rows` を追加した。436 MB の重みに対し、F.linear を rows=1,2,4,8,16 で実行し、実効帯域と GFLOP/s を data/results/rows_cpu.csv に書き出す。スレッド制御は ceilings と同じ仕組み（スレッド数ごとに別プロセスで実行）を使う。
 - `src/roofline.py` を追加した。2×2 の図で、行は PF/DE、列は decode/prefill である。上限線は実測の max(read, gemv) と gemm4096 を使い、rows_cpu.csv があれば decode の図に重ねる（演算強度は fp32 で r/2 FLOP/B）。点の演算強度は層1の解析値で、summarize.py に pf_intensity、dec_intensity、dec_gflops_eff の列を追加した。
 - 参考（Linux 4コア、MKL、計測対象ではない）：rows スイープの実効帯域は rows=1 で 51 GB/s、2 で 50 GB/s、4 で 22 GB/s、8 で 16 GB/s、16 で 15 GB/s だった。行数が4以上で帯域が大きく落ちる。Mac（OpenBLAS）でも同じ傾向になるかは未確認である。
+
+## 2026-12-07 rows スイープの結果（Mac、OpenBLAS）
+
+- F.linear の実効帯域（GB/s、重み 436 MB、fp32）：
+
+| threads | r=1 | r=2 | r=4 | r=8 | r=16 |
+|---|---|---|---|---|---|
+| 1 | 45.0 | 12.3 | 14.1 | 11.5 | 8.1 |
+| 2 | 69.0 | 18.9 | 18.7 | 19.0 | 15.6 |
+| 4 | 74.2 | 31.4 | 31.3 | 30.7 | 24.6 |
+
+- 観測：threads=4 では、r=1（GEMV の経路）の 74 GB/s に対し、r が2以上になると 25〜31 GB/s に下がる（r=1 の 33〜42%）。r=2 は r=1 の2倍の FLOPs を、r=1 の約0.85倍の時間でしか処理できていない。
+- モデルの decode 帯域との対応（threads=4）：
+  - Vanilla、B=1（全 GEMM が r=1）：63 GB/s で、r=1 の 85% にあたる。
+  - PHOTON、B=1（主な GEMM は r=2〜8）：32〜33 GB/s で、r=2〜4 の値（31 GB/s）とほぼ等しい。
+  - Vanilla、B=4（r=4）：24〜32 GB/s。
+  - PHOTON、B=4（r=4〜32）：18〜20 GB/s。
+- 推論：予測1が外れた主因は、OpenBLAS の細長い GEMM（r≥2）が GEMV ほど帯域を使えないことにある。PHOTON の構造上の bytes 削減はモデル通りだが、この BLAS では速度比が約半分になる。したがって予測1の速度比は、BLAS の実装に依存する量として扱う。
+- 未確認：
+  - r≥2 で帯域が落ちるのが OpenBLAS 固有の性質か。Linux の MKL でも r=4 で 50 GB/s から 22 GB/s に下がったので、OpenBLAS に限らない可能性がある。
+  - Accelerate（AMX）や bf16 で同じことが起きるか。

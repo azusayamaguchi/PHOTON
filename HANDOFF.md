@@ -79,8 +79,9 @@ PHOTON/
    - 予測3（KV 削減は batch を増やすと効く）：方向は合っている。速度比は B=1 の 3.3〜4.1倍から B=4 の 6.2〜7.4倍に上がった。ただし B=4 では Vanilla も DRAM 上限の 30〜40% に落ちる。
    - 予測4（B=1 で RecGen と HierGen の差は小さい）：おおむね合っている。Rec は Hier より 1.13〜1.16倍速く、予測は 1.08〜1.10倍だった。
    - GQA8 の MHA に対する速度比は、予測の 1.22〜1.67倍に対して実測 1.12〜1.16倍だった。KV 削減分が速度に表れていない。
-   - 仮説（未検証）：OpenBLAS は行数2〜16の細長い GEMM で GEMV ほど帯域を使えない。PHOTON の B=1 は Dec1 が4行、prefix が2行になり、B=4 の Vanilla は4行になる。検証方法は、436 MB の重みに対して F.linear を rows=1,2,4,8,16 で計測し、実効帯域を比べることである。
-5'. rows スイープ（`python src/bench_cpu.py --rows --threads 1 2 4`）と Roofline 図（`python src/summarize.py && python src/roofline.py`、出力は data/results/roofline_cpu.png）を実装した。Mac では未実行。
+   - 仮説（rows スイープで支持、decision_log 参照）：OpenBLAS は行数2〜16の細長い GEMM で GEMV ほど帯域を使えない。PHOTON の B=1 は Dec1 が4行、prefix が2行になり、B=4 の Vanilla は4行になる。検証方法は、436 MB の重みに対して F.linear を rows=1,2,4,8,16 で計測し、実効帯域を比べることである。
+5'. rows スイープ（`python src/bench_cpu.py --rows --threads 1 2 4`）と Roofline 図（`python src/summarize.py && python src/roofline.py`、出力は data/results/roofline_cpu.png）を Mac で実行した。r=1 では 74 GB/s だが、r≥2 では 25〜31 GB/s に下がる。PHOTON の B=1 decode（32 GB/s）は r=2〜4 の値と一致した。
+6'. 次の候補（提案、未決定）：(a) BLAS を変えて rows スイープを再計測する（Accelerate を使う torch の build があれば。BLAS_INFO で確認する）、(b) `--dtype bfloat16` で計測する、(c) Eddie/Dawn で計測する。
 6. Roofline 図を描く。上限は実測値を使う。
 7. 以降の候補（未決定）
    - 学習済み重みとランダム重みで計測値が一致するかの検証
