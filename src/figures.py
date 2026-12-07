@@ -2,7 +2,8 @@
 
   fig1_flops.png      計算量：prefill FLOPs と decode FLOPs/token（解析値）× 系列長
   fig2_memory.png     メモリ：KV 容量と decode bytes/token（解析値）× 系列長
-  fig4_speedup.png    vanilla_MHA に対する速度比：予測（破線・点線）と実測（実線、3回の最小〜最大を帯で表示）
+  fig4_speedup.png    vanilla_MHA に対する速度比：予測（破線・点線）と実測（実線、3回の最小〜最大を帯で表示。
+                      帯は各モデル自身のばらつきで、分母は vanilla_MHA の中央値）
   fig5_ms_per_tok.png decode の 1トークン時間の絶対値：実測と形状考慮の予測
   fig6_pred_error.png decode 時間の予測誤差：通常の Roofline と形状考慮
   fig7_bw_rows.png    形状考慮の予測に使った実効帯域 BW_eff(r)（独立 microbenchmark）
@@ -46,11 +47,22 @@ def measured_range(ax):
     ax.text(MEASURED_MAX, ax.get_ylim()[1], " measured\n range ends", fontsize=7, color="#666", va="top")
 
 
-DY = {"vanilla_MHA": 5, "vanilla_GQA8": -5, "photon_hier": 5, "photon_rec": -5}  # 近接する2本のラベルを上下に分ける
-
-
 def end_label(ax, x, y, m, text=None):
-    ax.annotate(text or LABEL[m], (x, y), xytext=(4, DY[m]), textcoords="offset points", fontsize=7, color="#222", va="center")
+    """線の右端ラベルを予約する。実際の配置は style() で、重ならないよう縦に押し広げて行う。"""
+    ax.__dict__.setdefault("_end_labels", []).append((x, y, text or LABEL[m]))
+
+
+def place_labels(ax, gap_pt=9):
+    items = sorted(ax.__dict__.pop("_end_labels", []), key=lambda t: t[1])
+    to_pt = 72 / ax.figure.dpi
+    ys = [ax.transData.transform((x, y))[1] * to_pt for x, y, _ in items]
+    pos = []
+    for y in ys:  # 下から順に、直前のラベルと gap_pt 以上離す
+        pos.append(max(y, pos[-1] + gap_pt) if pos else y)
+    shift = (sum(ys) - sum(pos)) / len(pos) if pos else 0  # 全体を元の重心へ戻す
+    for (x, y, t), y0, yp in zip(items, ys, pos):
+        ax.annotate(t, (x, y), xytext=(4, yp + shift - y0), textcoords="offset points", fontsize=7, color="#222",
+                    va="center")
 
 
 def analytic(m, p, b=1):
@@ -90,18 +102,26 @@ def fig1_fig2():
                          fontsize=7, color="#666", va="top")
         fig.suptitle("Layer-1 analytic model (600M configuration)", fontsize=11)
         fig.tight_layout()
-        fig.savefig(OUT / fname, dpi=200)
-        plt.close(fig)
+        save(fig, fname)
+
+
+def save(fig, name):
+    fig.canvas.draw()  # レイアウトと軸範囲（sharey を含む）を確定させてからラベルを置く
+    for ax in fig.axes:
+        place_labels(ax)
+    fig.savefig(OUT / name, dpi=200)
+    plt.close(fig)
 
 
 def raw_sweep():
-    """系列長スイープの生データ。rep ごとの速度比（同じ rep 番号の vanilla_MHA と組にする）を付ける。"""
+    """系列長スイープの生データ。rep ごとの速度比 = vanilla_MHA の中央値 / その rep の値。
+    rep 番号での組は使わない（GQA8 は別の時刻に再計測しており、同じ番号でも同時刻の組ではない）。"""
     r = pd.read_csv(OUT / "bench_cpu.csv")
     r = r[r.regime.str.fullmatch(rf"P\d+G{GEN}") & (r.dtype == "float32") & (r.threads == 4)].copy()
     r["prompt"] = r.regime.str.extract(r"P(\d+)G")[0].astype(int)
     r = r.groupby(["model", "batch", "prompt", "rep"]).last().reset_index()  # 同じ rep の重複は最後の行
-    base = r[r.model == "vanilla_MHA"].set_index(["batch", "prompt", "rep"])
-    k = pd.MultiIndex.from_frame(r[["batch", "prompt", "rep"]])
+    base = r[r.model == "vanilla_MHA"].groupby(["batch", "prompt"])[["prefill_s", "ms_per_tok"]].median()
+    k = pd.MultiIndex.from_frame(r[["batch", "prompt"]])
     r["pf_speedup"] = base.prefill_s.reindex(k).values / r.prefill_s
     r["dec_speedup"] = base.ms_per_tok.reindex(k).values / r.ms_per_tok
     return r
@@ -146,8 +166,7 @@ def fig4(raw, s):
     fig.legend(handles=h, loc="lower center", ncol=3, frameon=False, fontsize=8)
     fig.suptitle("Speedup over Vanilla MHA (Mac M3 CPU, OpenBLAS, fp32, threads=4)", fontsize=11)
     fig.tight_layout(rect=(0, 0.04, 1, 1))
-    fig.savefig(OUT / "fig4_speedup.png", dpi=200)
-    plt.close(fig)
+    save(fig, "fig4_speedup.png")
 
 
 def fig5(raw, s):
@@ -163,8 +182,7 @@ def fig5(raw, s):
         ax.set_title(f"B={b}  (solid: measured, dashed: shape-aware prediction)", fontsize=10)
         ax.set_xlim(100, MEASURED_MAX * 2.2)
     fig.tight_layout()
-    fig.savefig(OUT / "fig5_ms_per_tok.png", dpi=200)
-    plt.close(fig)
+    save(fig, "fig5_ms_per_tok.png")
 
 
 def fig6(s):
@@ -180,8 +198,7 @@ def fig6(s):
         ax.set_title(f"B={b}  (solid: shape-aware, dotted: single roofline)", fontsize=10)
         ax.set_xlim(100, MEASURED_MAX * 2.2)
     fig.tight_layout()
-    fig.savefig(OUT / "fig6_pred_error.png", dpi=200)
-    plt.close(fig)
+    save(fig, "fig6_pred_error.png")
 
 
 def fig7():
@@ -200,8 +217,7 @@ def fig7():
     ax.set_ylim(0, bw * 1.2)
     ax.set_title("BW_eff(r): F.linear, 436 MB fp32 weight, OpenBLAS, threads=4", fontsize=9)
     fig.tight_layout()
-    fig.savefig(OUT / "fig7_bw_rows.png", dpi=200)
-    plt.close(fig)
+    save(fig, "fig7_bw_rows.png")
 
 
 def main():
