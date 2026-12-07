@@ -73,8 +73,14 @@ PHOTON/
 
 1〜3. 完了（Mac）。`--check` は通過、ceilings を1回計測、`--reps 1 --batches 1` で試行実行した。その後 attention マスクと GEMV ceiling を修正した（decision_log 参照）。試行実行の bench_cpu.csv は修正前のコードによるものなので本集計に使わない。
    - スレッド制御を確認済み。torch.set_num_threads は OpenBLAS に効かなかったため set_threads() で修正した（decision_log 参照）。修正前の ceilings_cpu.csv と bench_cpu.csv は破棄して再計測する。
-4. `python src/bench_cpu.py --reps 3 --batches 1 4` で本計測を行う。fp32 で B=4 の Vanilla は KV だけで約1.9 GB を使う。
-5. 集計（`python src/summarize.py`）：条件ごとの中央値を取り、`dec_bw_eff_gbs` を `ceilings_cpu.csv` の read 帯域と、`prefill_gflops_eff` を GEMM の上限と比べる。そのうえで予測1〜4を判定する。
+4〜5. 完了（Mac、fp32、threads=4、reps=3、B=1,4）。結果は data/results/summary_cpu.csv にある。判定は暫定で、B は4までしか測っていない。
+   - 予測2（prefill が約13.6倍）：支持された。PF は B=1 で 12.8〜13.0倍、B=4 で 15.1倍だった。GEMM 上限に対しては 74〜82%。DE（prompt 128）は 4〜9倍で、短い系列では演算律速にならない。
+   - 予測1（B=1 の decode が7〜8倍）：棄却された。実測は 3.3〜4.1倍だった。Vanilla は DRAM 上限の 78〜79%（63 GB/s）に達するが、PHOTON は 39〜41%（32 GB/s）にとどまる。PHOTON の decode は帯域律速になっていない。
+   - 予測3（KV 削減は batch を増やすと効く）：方向は合っている。速度比は B=1 の 3.3〜4.1倍から B=4 の 6.2〜7.4倍に上がった。ただし B=4 では Vanilla も DRAM 上限の 30〜40% に落ちる。
+   - 予測4（B=1 で RecGen と HierGen の差は小さい）：おおむね合っている。Rec は Hier より 1.13〜1.16倍速く、予測は 1.08〜1.10倍だった。
+   - GQA8 の MHA に対する速度比は、予測の 1.22〜1.67倍に対して実測 1.12〜1.16倍だった。KV 削減分が速度に表れていない。
+   - 仮説（未検証）：OpenBLAS は行数2〜16の細長い GEMM で GEMV ほど帯域を使えない。PHOTON の B=1 は Dec1 が4行、prefix が2行になり、B=4 の Vanilla は4行になる。検証方法は、436 MB の重みに対して F.linear を rows=1,2,4,8,16 で計測し、実効帯域を比べることである。
+5'. Roofline 図とあわせて、上記の rows スイープを実施するかを決める（提案、未決定）。
 6. Roofline 図を描く。上限は実測値を使う。
 7. 以降の候補（未決定）
    - 学習済み重みとランダム重みで計測値が一致するかの検証

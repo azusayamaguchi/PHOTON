@@ -51,3 +51,9 @@
   GEMM はスレッド数にほぼ比例した。GEMV は 2スレッドで約92 GB/s に飽和した。
 - 修正：ctypes による制御をやめた。OpenBLAS の build では、main がスレッド数ごとに `OPENBLAS_NUM_THREADS=t` を付けて自分自身を別プロセスで実行し直す。`set_threads()` は環境変数とスレッド数が一致していることを assert で確かめる。env_cpu.json に OPENBLAS_NUM_THREADS を記録する。
 - 未説明の観測：環境変数を付けずに threads=1 とした実行で、GEMV が 142.8 GB/s になった。436 MB の行列なのに M3 の公称 DRAM 帯域 102.4 GB/s を上回る。原因は分かっていない。この行は破棄し、上限には使わない。
+
+## 2026-12-07 層2 本計測（Mac、fp32、threads=4、reps=3、B=1,4）
+
+- ceilings（OPENBLAS_NUM_THREADS で制御）：threads=4 で read 67.7 GB/s、gemv 80.2 GB/s、gemm4096 417 GFLOP/s。
+- summarize.py の不具合を直した。`r.dtype` は列の値ではなく Series 自体の dtype を返すため、pred_mb_per_tok が常に bf16 で計算されていた。比はどれも BYTES に比例するので、速度比と上限比は変わらない。変わるのは pred_mb_per_tok の絶対値だけである（再実行して確認した）。
+- 判定と仮説は HANDOFF.md の「次にやること」4〜5に記載した。

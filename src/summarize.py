@@ -15,7 +15,7 @@ REGIMES = {"PF": (2048, 128), "DE": (128, 2048)}
 
 
 def pred_cost(r):
-    cm.BYTES = 4 if r.dtype == "float32" else 2
+    cm.BYTES = 4 if r["dtype"] == "float32" else 2  # r.dtype は Series 自体の dtype になる
     p, n = REGIMES[r.regime]
     pf, dec, _ = predicted(r.model, p, n, r.batch)
     ntok = r.batch * (n - 1 if r.model.startswith("vanilla") else n)
