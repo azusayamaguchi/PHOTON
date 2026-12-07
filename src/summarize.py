@@ -19,7 +19,8 @@ def pred_cost(r):
     p, n = REGIMES[r.regime]
     pf, dec, _ = predicted(r.model, p, n, r.batch)
     ntok = r.batch * (n - 1 if r.model.startswith("vanilla") else n)
-    return pd.Series({"pred_pf_gflop": pf[0] / 1e9, "pred_mb_per_tok": (dec[1] + dec[2]) / ntok / 1e6})
+    return pd.Series({"pred_pf_gflop": pf[0] / 1e9, "pred_mb_per_tok": (dec[1] + dec[2]) / ntok / 1e6,
+                      "pf_intensity": pf[0] / (pf[1] + pf[2]), "dec_intensity": dec[0] / (dec[1] + dec[2])})
 
 
 def main():
@@ -27,7 +28,8 @@ def main():
     s = df.groupby(KEYS).agg(n=("rep", "size"), prefill_s=("prefill_s", "median"),
                              ms_per_tok=("ms_per_tok", "median"),
                              prefill_gflops_eff=("prefill_gflops_eff", "median"),
-                             dec_bw_eff_gbs=("dec_bw_eff_gbs", "median")).reset_index()
+                             dec_bw_eff_gbs=("dec_bw_eff_gbs", "median"),
+                             dec_gflops_eff=("dec_gflops_eff", "median")).reset_index()
     s = s.join(s.apply(pred_cost, axis=1))
     base = s[s.model == "vanilla_MHA"].set_index(KEYS[:-1])
     b = base.reindex(pd.MultiIndex.from_frame(s[KEYS[:-1]]))

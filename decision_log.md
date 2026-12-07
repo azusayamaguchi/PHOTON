@@ -57,3 +57,9 @@
 - ceilings（OPENBLAS_NUM_THREADS で制御）：threads=4 で read 67.7 GB/s、gemv 80.2 GB/s、gemm4096 417 GFLOP/s。
 - summarize.py の不具合を直した。`r.dtype` は列の値ではなく Series 自体の dtype を返すため、pred_mb_per_tok が常に bf16 で計算されていた。比はどれも BYTES に比例するので、速度比と上限比は変わらない。変わるのは pred_mb_per_tok の絶対値だけである（再実行して確認した）。
 - 判定と仮説は HANDOFF.md の「次にやること」4〜5に記載した。
+
+## 2026-12-07 rows スイープと Roofline 図
+
+- `bench_cpu.py --rows` を追加した。436 MB の重みに対し、F.linear を rows=1,2,4,8,16 で実行し、実効帯域と GFLOP/s を data/results/rows_cpu.csv に書き出す。スレッド制御は ceilings と同じ仕組み（スレッド数ごとに別プロセスで実行）を使う。
+- `src/roofline.py` を追加した。2×2 の図で、行は PF/DE、列は decode/prefill である。上限線は実測の max(read, gemv) と gemm4096 を使い、rows_cpu.csv があれば decode の図に重ねる（演算強度は fp32 で r/2 FLOP/B）。点の演算強度は層1の解析値で、summarize.py に pf_intensity、dec_intensity、dec_gflops_eff の列を追加した。
+- 参考（Linux 4コア、MKL、計測対象ではない）：rows スイープの実効帯域は rows=1 で 51 GB/s、2 で 50 GB/s、4 で 22 GB/s、8 で 16 GB/s、16 で 15 GB/s だった。行数が4以上で帯域が大きく落ちる。Mac（OpenBLAS）でも同じ傾向になるかは未確認である。

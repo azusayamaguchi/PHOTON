@@ -6,6 +6,7 @@ cost_model.py と同じ生成スケジュールを実装し、実測時間から
 使い方（プロジェクトルートで）:
   python src/bench_cpu.py --check                 # 正しさの自己検査（数秒）
   python src/bench_cpu.py --ceilings              # 帯域・GEMM 上限の実測
+  python src/bench_cpu.py --rows --threads 1 2 4  # 細長い GEMM（行数 1〜16）の実効帯域
   python src/bench_cpu.py --reps 3 --batches 1 4  # 本計測
 
 shortcut: RoPE は省略（コストは小さく、重み値に依存しない）。位置依存の品質評価（層3）では必要。
@@ -222,6 +223,22 @@ def ceilings(threads):
     write(OUT / "ceilings_cpu.csv", rows)
 
 
+@torch.inference_mode()
+def rows_sweep(threads):
+    """decode の GEMM 形状（行数 = batch × 並列チャンク × prefix）で、重み 436 MB を読む実効帯域を測る。"""
+    w = torch.rand(16 * cm.DFF, D)
+    out = []
+    for t in threads:
+        set_threads(t)
+        for r in (1, 2, 4, 8, 16):
+            x = torch.rand(r, D)
+            s = best(lambda: F.linear(x, w), 20)
+            out.append({"threads": t, "rows": r, "gbs": w.numel() * 4 / s / 1e9,
+                        "gflops": 2 * r * w.numel() / s / 1e9})
+            print(out[-1])
+    write(OUT / "rows_cpu.csv", out)
+
+
 def write(path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
     new = not path.exists()
@@ -269,6 +286,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--ceilings", action="store_true")
+    ap.add_argument("--rows", action="store_true")
     ap.add_argument("--models", nargs="+", default=list(MODELS))
     ap.add_argument("--regimes", nargs="+", default=["PF", "DE"])
     ap.add_argument("--batches", nargs="+", type=int, default=[1, 4])
@@ -300,6 +318,8 @@ def main():
     (OUT / "env_cpu.json").write_text(json.dumps(env, indent=1))
     if args.ceilings:
         ceilings(args.threads)
+    elif args.rows:
+        rows_sweep(args.threads)
     else:
         bench(args)
 
