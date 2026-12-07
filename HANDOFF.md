@@ -25,7 +25,9 @@ PHOTON/
 ├── src/
 │   ├── cost_model.py     # 層1。単独で実行でき、torch は不要
 │   ├── bench_cpu.py      # 層2。cost_model を import する。torch 2.5 以上が必要
-│   └── summarize.py      # 層2の集計。中央値、予測比、上限比を出す（pandas）
+│   ├── summarize.py      # 層2の集計。中央値、予測比、上限比、形状考慮の予測を出す（pandas）
+│   ├── roofline.py       # 図3：Roofline
+│   └── figures.py        # 図1、2、4〜7（解析値、速度比、ms/token、予測誤差、BW_eff(r)）
 └── data/results/         # 出力先。必ずルート直下に置き、src/ の下には置かない
     ├── cost_model.csv    # 層1の出力（bf16、600M）
     ├── ceilings_cpu.csv  # --ceilings の出力（未生成）
@@ -85,7 +87,8 @@ PHOTON/
 7'. 形状を考慮した予測（完了）：PHOTON の decode 速度比の予測は、通常の Roofline では 6.6〜11.8倍、形状考慮では 3.5〜7.5倍になった。実測は 3.3〜7.4倍である（decision_log 参照）。
 8'. 系列長スイープ（完了、結果は decision_log 参照）：prompt を 128 から 4096 に伸ばすと、vanilla_MHA に対する速度比は decode（B=1）で 3.0〜3.3 から 4.4〜4.8 に、prefill と decode を合わせた合計（B=1）で 3.1〜3.4 から 9.7〜10.2 に上がった。GQA8 の結果は SDPA の実装が原因で異常と推定し、保留している。コマンド：`python src/bench_cpu.py --reps 3 --batches 1 4 --prompts 128 512 2048 4096 --gen 128` を実行し、続けて `python src/summarize.py` を実行する。
 9'. (e) GQA（完了）：decode を grouped 実装に変えて再計測した。GQA8 に対する PHOTON の速度比（B=1、prompt 128 から 4096）は、decode で 2.7〜2.9 から 3.5〜3.8 に、合計で 2.7〜3.0 から 8.6〜9.1 に上がった（decision_log 参照）。
-10'. 以降の候補（提案、未決定）：(b) `--dtype bfloat16` で計測する。(c) Eddie/Dawn で計測する。(d) 層3の設計。
+10'. 図（実装済み、Mac で未出力）：`python src/summarize.py && python src/roofline.py && python src/figures.py` で、data/results/roofline_cpu.png と fig1〜2、fig4〜7 を出力する。
+11'. 以降の候補（提案、未決定）：(b) `--dtype bfloat16` で計測する。(c) Eddie/Dawn で計測する。(d) 層3の設計。
 6. Roofline 図を描く。上限は実測値を使う。
 7. 以降の候補（未決定）
    - 学習済み重みとランダム重みで計測値が一致するかの検証
