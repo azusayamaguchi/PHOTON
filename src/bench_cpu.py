@@ -7,6 +7,7 @@ cost_model.py と同じ生成スケジュールを実装し、実測時間から
   python src/bench_cpu.py --check                 # 正しさの自己検査（数秒）
   python src/bench_cpu.py --ceilings              # 帯域・GEMM 上限の実測
   python src/bench_cpu.py --rows --threads 1 2 4  # 細長い GEMM（行数 1〜16）の実効帯域
+  python src/bench_cpu.py --tiles --threads 4      # 重みをタイル分割した細長い GEMM（packing 仮説の検証）
   python src/bench_cpu.py --reps 3 --batches 1 4  # 本計測
 
 shortcut: RoPE は省略（コストは小さく、重み値に依存しない）。位置依存の品質評価（層3）では必要。
@@ -243,6 +244,26 @@ def rows_sweep(threads):
     write(OUT / f"rows_cpu{TAG}.csv", out)
 
 
+@torch.inference_mode()
+def tiles_sweep(threads):
+    """packing 仮説の検証。重み 436 MB を出力次元方向に tile 行ずつ分け、タイルごとに F.linear を呼ぶ。
+    GEMM が B を毎回 pack して DRAM 往復を増やしているなら、L2（M3 P クラスタ 16 MB）に収まるタイルで
+    r>=2 の帯域が r=1 に近づくはず。tile=全行（65536）は rows_sweep と同条件の対照。"""
+    w = torch.rand(16 * cm.DFF, D)
+    out = []
+    for t in threads:
+        set_threads(t)
+        for tile in (256, 1024, 4096, 16384, w.shape[0]):  # 1.7 / 6.8 / 27 / 109 / 436 MB
+            ws = list(w.split(tile))  # 行スライスは連続メモリのビュー（コピーなし）
+            for r in (1, 2, 4, 8, 16):
+                x = torch.rand(r, D)
+                s = best(lambda: [F.linear(x, wi) for wi in ws], 20)
+                out.append({"threads": t, "tile_rows": tile, "tile_mb": tile * D * 4 / 1e6, "rows": r,
+                            "gbs": w.numel() * 4 / s / 1e9})
+                print(out[-1])
+    write(OUT / f"tiles_cpu{TAG}.csv", out)
+
+
 def write(path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
     new = not path.exists()
@@ -291,6 +312,7 @@ def main():
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--ceilings", action="store_true")
     ap.add_argument("--rows", action="store_true")
+    ap.add_argument("--tiles", action="store_true")
     ap.add_argument("--models", nargs="+", default=list(MODELS))
     ap.add_argument("--regimes", nargs="+", default=["PF", "DE"])
     ap.add_argument("--batches", nargs="+", type=int, default=[1, 4])
@@ -324,6 +346,8 @@ def main():
         ceilings(args.threads)
     elif args.rows:
         rows_sweep(args.threads)
+    elif args.tiles:
+        tiles_sweep(args.threads)
     else:
         bench(args)
 
