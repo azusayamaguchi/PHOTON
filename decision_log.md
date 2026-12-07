@@ -22,3 +22,10 @@
 - 並列実行はしない（同時実行は帯域を奪い合い計測を汚す）。
 - 上限値（帯域・GEMM）は公称値ではなく --ceilings の実測値を使う。
 - 省略：RoPE、ピークメモリ（RSS）の計測。KV サイズは解析値を使う。
+
+## 2026-12-07 層2 修正（試行実行の後）
+
+- attention：pos==0 かつ n>1（prefill、Converter の prefix R 位置）を明示 bool マスクから `is_causal=True` に変えた。数値は同じで、`--check` が通ることを確認した。Linux 4コアで (1,32,2048,52) の SDPA を測ると、マスクありは 0.174 s、is_causal は 0.076 s で、最大差は 0 だった。マスクありの経路は prefill を過小評価する。系列長が長い Vanilla のほうが不利になり、prefill の速度比（予測2）が過大に出る。修正前の bench_cpu.csv の行（Mac の試行実行）は本集計に使わない。
+- ceilings の GEMV：行列を DFF×D（27 MB）から 16·DFF×D（436 MB）に大きくした。Mac の最初の計測では 1スレッドで 128.7 GB/s になり、read（64.7 GB/s）を上回った。27 MB だと M3 の L2 と SLC に一部が残るためと推定している（未確認）。decode では1トークンごとに 1.1 GB 以上の重みを読むので、キャッシュに載らない大きさに合わせた。
+- 未解決（観測）：Mac の gemm4096 が threads=1/2/4 でほぼ同じ 505〜511 GFLOP/s だった。この値は P コア1個の NEON fp32 理論値（概算で約130 GFLOP/s）を超える。`torch.set_num_threads` が OpenBLAS のスレッド数を制御していない可能性がある（推論、未検証）。その場合 threads 列は BLAS の実スレッド数を表さない。
+- 集計：src/summarize.py を追加した。条件ごとの中央値を取り、vanilla_MHA に対する実測の速度比を層1の予測比（decode は bytes/token 比、prefill は FLOPs 比）と並べる。あわせて ceilings に対する比も出す。出力は data/results/summary_cpu.csv。

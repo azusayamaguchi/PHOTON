@@ -49,9 +49,10 @@ class Layer(nn.Module):
         q = self.q(h).view(r, n, self.h, self.hd).transpose(1, 2)
         kc[:, :, pos:pos + n] = self.k(h).view(r, n, self.kv, self.hd).transpose(1, 2)
         vc[:, :, pos:pos + n] = self.v(h).view(r, n, self.kv, self.hd).transpose(1, 2)
-        mask = None if n == 1 else torch.ones(n, pos + n, dtype=torch.bool).tril(pos)
-        a = F.scaled_dot_product_attention(q, kc[:, :, :pos + n], vc[:, :, :pos + n],
-                                           attn_mask=mask, enable_gqa=self.kv != self.h)
+        # pos==0 は is_causal で同値（明示マスクだと CPU で遅い経路に落ち prefill を過小評価する）
+        mask = None if n == 1 or pos == 0 else torch.ones(n, pos + n, dtype=torch.bool).tril(pos)
+        a = F.scaled_dot_product_attention(q, kc[:, :, :pos + n], vc[:, :, :pos + n], attn_mask=mask,
+                                           is_causal=n > 1 and pos == 0, enable_gqa=self.kv != self.h)
         x = x + self.o(a.transpose(1, 2).reshape(r, n, -1))
         h = self.n2(x)
         return x + self.down(F.silu(self.gate(h)) * self.up(h))
@@ -195,7 +196,7 @@ def ceilings(threads):
     a = torch.rand(2**28)  # 1 GiB fp32（L2 4 MiB を大きく超える）
     b = torch.empty_like(a)
     x, y = torch.rand(4096, 4096), torch.rand(4096, 4096)
-    w, v = torch.rand(cm.DFF, D), torch.rand(1, D)  # 1行GEMV（decode の典型）
+    w, v = torch.rand(16 * cm.DFF, D), torch.rand(1, D)  # 1行GEMV、436 MB（L2+SLC を超え DRAM 律速にする）
     for t in threads:
         torch.set_num_threads(t)
         rows.append({
@@ -268,12 +269,12 @@ def main():
     env = {"torch": torch.__version__, "platform": platform.platform(),
            "processor": platform.processor(), "flush_denormal": torch.set_flush_denormal(True),
            "config": torch.__config__.show()}
+    if args.check:  # 検査は計測ではないので実行環境の記録を上書きしない
+        check()
+        return
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "env_cpu.json").write_text(json.dumps(env, indent=1))
-
-    if args.check:
-        check()
-    elif args.ceilings:
+    if args.ceilings:
         ceilings(args.threads)
     else:
         bench(args)
