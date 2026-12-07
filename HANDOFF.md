@@ -72,7 +72,7 @@ PHOTON/
 ## 次にやること（順番どおり）
 
 1〜3. 完了（Mac）。`--check` は通過、ceilings を1回計測、`--reps 1 --batches 1` で試行実行した。その後 attention マスクと GEMV ceiling を修正した（decision_log 参照）。試行実行の bench_cpu.csv は修正前のコードによるものなので本集計に使わない。
-   - 修正後に `--check` を再実行し、`OPENBLAS_NUM_THREADS=1` を付けた場合と付けない場合で `--ceilings --threads 1` を比べ、スレッド制御を確認する。
+   - スレッド制御を確認済み。torch.set_num_threads は OpenBLAS に効かなかったため set_threads() で修正した（decision_log 参照）。修正前の ceilings_cpu.csv と bench_cpu.csv は破棄して再計測する。
 4. `python src/bench_cpu.py --reps 3 --batches 1 4` で本計測を行う。fp32 で B=4 の Vanilla は KV だけで約1.9 GB を使う。
 5. 集計（`python src/summarize.py`）：条件ごとの中央値を取り、`dec_bw_eff_gbs` を `ceilings_cpu.csv` の read 帯域と、`prefill_gflops_eff` を GEMM の上限と比べる。そのうえで予測1〜4を判定する。
 6. Roofline 図を描く。上限は実測値を使う。

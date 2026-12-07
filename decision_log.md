@@ -29,3 +29,10 @@
 - ceilings の GEMV：行列を DFF×D（27 MB）から 16·DFF×D（436 MB）に大きくした。Mac の最初の計測では 1スレッドで 128.7 GB/s になり、read（64.7 GB/s）を上回った。27 MB だと M3 の L2 と SLC に一部が残るためと推定している（未確認）。decode では1トークンごとに 1.1 GB 以上の重みを読むので、キャッシュに載らない大きさに合わせた。
 - 未解決（観測）：Mac の gemm4096 が threads=1/2/4 でほぼ同じ 505〜511 GFLOP/s だった。この値は P コア1個の NEON fp32 理論値（概算で約130 GFLOP/s）を超える。`torch.set_num_threads` が OpenBLAS のスレッド数を制御していない可能性がある（推論、未検証）。その場合 threads 列は BLAS の実スレッド数を表さない。
 - 集計：src/summarize.py を追加した。条件ごとの中央値を取り、vanilla_MHA に対する実測の速度比を層1の予測比（decode は bytes/token 比、prefill は FLOPs 比）と並べる。あわせて ceilings に対する比も出す。出力は data/results/summary_cpu.csv。
+
+## 2026-12-07 スレッド制御の確認と修正
+
+- 観測（Mac、ceilings threads=1）：`OPENBLAS_NUM_THREADS=1` を付けると gemm4096 が 114.6 GFLOP/s、付けないと 472.5 GFLOP/s だった。前者は P コア1個の NEON fp32 理論値（約130 GFLOP/s）に近い。gemv_gbs も 61.2 GB/s と 91.0 GB/s で差があった。
+- 結論：`torch.set_num_threads` は OpenBLAS のスレッド数を変えない。したがって修正前の ceilings と試行実行の threads 列は、BLAS が実際に使ったスレッド数を表していない。
+- 修正：`set_threads()` を追加し、torch のスレッド数を設定すると同時に `openblas_set_num_threads` も呼ぶようにした。設定後に `openblas_get_num_threads` で値を読み戻して確認する。libopenblas が見つからない場合はエラーで止まる。Mac では未検証で、Linux（MKL）では OpenBLAS を介さない経路だけ確認した。
+- 帯域の上限：a.sum による read は 1/2/4 スレッドで 64 GB/s のまま伸びなかった。一方、GEMV（436 MB）は多スレッドで 100 GB/s に達した（M3 の公称値は 102.4 GB/s）。そこで summarize.py では decode の帯域上限を max(read, gemv) とする（列名は dec_bw_frac_dram）。

@@ -11,7 +11,10 @@ cost_model.py と同じ生成スケジュールを実装し、実測時間から
 shortcut: RoPE は省略（コストは小さく、重み値に依存しない）。位置依存の品質評価（層3）では必要。
 """
 import argparse
+import ctypes
 import csv
+import os
+import sys
 import json
 import platform
 import time
@@ -181,6 +184,30 @@ def check():
     print("check OK")
 
 
+def _openblas():
+    """torch が読み込んだ OpenBLAS（無ければ None）。torch.set_num_threads は OpenBLAS のスレッド数を変えない。"""
+    if "BLAS_INFO=open" not in torch.__config__.show():
+        return None
+    cands = [None] + sorted(str(f) for d in (Path(torch.__file__).parent / "lib", Path(sys.prefix) / "lib")
+                            for f in d.glob("libopenblas*") if f.suffix in (".dylib", ".so") or ".so." in f.name)
+    for c in cands:
+        try:
+            lib = ctypes.CDLL(c)
+            lib.openblas_set_num_threads, lib.openblas_get_num_threads
+            return lib
+        except (OSError, AttributeError):
+            pass
+    raise RuntimeError("BLAS は OpenBLAS だが libopenblas が見つからない。OPENBLAS_NUM_THREADS で1条件ずつ実行すること")
+
+
+def set_threads(t):
+    torch.set_num_threads(t)
+    lib = _openblas()
+    if lib is not None:
+        lib.openblas_set_num_threads(t)
+        assert lib.openblas_get_num_threads() == t, (t, lib.openblas_get_num_threads())
+
+
 def best(f, reps=5):
     ts = []
     for _ in range(reps):
@@ -198,7 +225,7 @@ def ceilings(threads):
     x, y = torch.rand(4096, 4096), torch.rand(4096, 4096)
     w, v = torch.rand(16 * cm.DFF, D), torch.rand(1, D)  # 1行GEMV、436 MB（L2+SLC を超え DRAM 律速にする）
     for t in threads:
-        torch.set_num_threads(t)
+        set_threads(t)
         rows.append({
             "threads": t,
             "read_gbs": a.numel() * 4 / best(a.sum) / 1e9,
@@ -226,7 +253,7 @@ def bench(args):
     cm.BYTES = torch.empty(0, dtype=dtype).element_size()  # 予測を計測と同じ精度で出す
     regimes = {k: v for k, v in {"PF": (2048, 128), "DE": (128, 2048)}.items() if k in args.regimes}
     for t in args.threads:
-        torch.set_num_threads(t)
+        set_threads(t)
         for name in args.models:
             torch.manual_seed(0)
             m = MODELS[name]().to(dtype).eval()

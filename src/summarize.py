@@ -1,7 +1,7 @@
 """層2 集計: bench_cpu.csv を条件ごとの中央値にし、vanilla_MHA 比の実測速度比を層1の予測比と並べる。
 
 予測比: decode は bytes/token の比（帯域律速を仮定）、prefill は FLOPs の比（演算律速を仮定）。
-上限比: dec_bw_eff を同スレッド数の read 帯域、prefill_gflops_eff を GEMM 上限で割った値。
+上限比: dec_bw_eff を同スレッド数の DRAM 帯域上限 max(read, gemv)、prefill_gflops_eff を GEMM 上限で割った値。
 
 使い方（プロジェクトルートで）: python src/summarize.py  → data/results/summary_cpu.csv
 """
@@ -36,7 +36,8 @@ def main():
     s["dec_speedup"] = b.ms_per_tok.values / s.ms_per_tok
     s["dec_speedup_pred"] = b.pred_mb_per_tok.values / s.pred_mb_per_tok
     ceil = pd.read_csv(OUT / "ceilings_cpu.csv").groupby("threads").last()  # 再計測時は最新行を使う
-    s["dec_bw_frac_read"] = s.dec_bw_eff_gbs / s.threads.map(ceil.read_gbs)
+    # a.sum は多スレッドで伸びず（M3 実測 64 GB/s 一定）、GEMV（436 MB）の方が高い帯域に届くため大きい方を上限とする
+    s["dec_bw_frac_dram"] = s.dec_bw_eff_gbs / s.threads.map(ceil[["read_gbs", "gemv_gbs"]].max(axis=1))
     s["pf_frac_gemm"] = s.prefill_gflops_eff / s.threads.map(ceil.gemm4096_gflops)
     s.to_csv(OUT / "summary_cpu.csv", index=False)
     with pd.option_context("display.width", 200, "display.max_columns", None, "display.precision", 3):
