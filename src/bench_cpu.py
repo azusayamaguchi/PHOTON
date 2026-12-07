@@ -8,6 +8,7 @@ cost_model.py と同じ生成スケジュールを実装し、実測時間から
   python src/bench_cpu.py --ceilings              # 帯域・GEMM 上限の実測
   python src/bench_cpu.py --rows --threads 1 2 4  # 細長い GEMM（行数 1〜16）の実効帯域
   python src/bench_cpu.py --tiles --threads 4      # 重みをタイル分割した細長い GEMM（packing 仮説の検証）
+  python src/bench_cpu.py --attn --threads 4       # decode attention の KV 実効帯域（MHA と GQA8 の実装比較）
   python src/bench_cpu.py --reps 3 --batches 1 4  # 本計測
   python src/bench_cpu.py --reps 3 --batches 1 4 --prompts 128 512 2048 4096 --gen 128  # 系列長スイープ
 
@@ -245,6 +246,44 @@ def rows_sweep(threads):
     write(OUT / f"rows_cpu{TAG}.csv", out)
 
 
+def attn_variants(kv_heads):
+    """decode（新規1位置、マスクなし）の attention。q: (b, h, 1, hd)、k/v: (b, kv, ctx, hd)。"""
+    v = {"sdpa": lambda q, k, v: F.scaled_dot_product_attention(q, k, v, enable_gqa=kv_heads != q.shape[1])}
+    if kv_heads != cm.VANILLA["MHA"].n_kv_heads:
+        g = cm.VANILLA["MHA"].n_kv_heads // kv_heads
+        # 同じ KV を共有する g 個のクエリヘッドを「長さ g のクエリ列」として1回の SDPA に渡す（KV を展開しない）
+        v["grouped"] = lambda q, k, v: F.scaled_dot_product_attention(
+            q.reshape(q.shape[0], kv_heads, g, -1), k, v).reshape(q.shape)
+        v["repeat"] = lambda q, k, v: F.scaled_dot_product_attention(
+            q, k.repeat_interleave(g, 1), v.repeat_interleave(g, 1))
+    return v
+
+
+@torch.inference_mode()
+def attn_sweep(threads):
+    """GQA の KV 読み出しの確認。16層分の KV を順に読む decode attention の時間と、KV bytes から見た実効帯域。"""
+    out = []
+    h, hd, L = cm.VANILLA["MHA"].n_kv_heads, cm.VANILLA["MHA"].head_dim, cm.VANILLA["MHA"].n_layers
+    for t in threads:
+        set_threads(t)
+        for kvh in (h, cm.VANILLA["GQA8"].n_kv_heads):
+            for b in (1, 4):
+                for ctx in (128, 512, 2048, 4224):
+                    q = torch.rand(b, h, 1, hd)
+                    kvs = [(torch.rand(b, kvh, ctx, hd), torch.rand(b, kvh, ctx, hd)) for _ in range(L)]
+                    fs = attn_variants(kvh)
+                    ref = fs["sdpa"](q, *kvs[0])
+                    for name, f in fs.items():
+                        assert torch.allclose(f(q, *kvs[0]), ref, atol=1e-5), name
+                        s = best(lambda: [f(q, k, v) for k, v in kvs], 10)
+                        nbytes = L * 2 * b * kvh * ctx * hd * 4
+                        out.append({"threads": t, "kv_heads": kvh, "batch": b, "ctx": ctx, "impl": name,
+                                    "ms": 1e3 * s, "kv_mb": nbytes / 1e6, "kv_gbs": nbytes / s / 1e9})
+                        print(out[-1])
+                    del kvs
+    write(OUT / f"attn_cpu{TAG}.csv", out)
+
+
 @torch.inference_mode()
 def tiles_sweep(threads):
     """packing 仮説の検証。重み 436 MB を出力次元方向に tile 行ずつ分け、タイルごとに F.linear を呼ぶ。
@@ -317,6 +356,7 @@ def main():
     ap.add_argument("--ceilings", action="store_true")
     ap.add_argument("--rows", action="store_true")
     ap.add_argument("--tiles", action="store_true")
+    ap.add_argument("--attn", action="store_true")
     ap.add_argument("--models", nargs="+", default=list(MODELS))
     ap.add_argument("--regimes", nargs="+", default=["PF", "DE"])
     ap.add_argument("--prompts", nargs="+", type=int, help="系列長スイープ（regime 名は P{prompt}G{gen}）")
@@ -354,6 +394,8 @@ def main():
         rows_sweep(args.threads)
     elif args.tiles:
         tiles_sweep(args.threads)
+    elif args.attn:
+        attn_sweep(args.threads)
     else:
         bench(args)
 

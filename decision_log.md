@@ -216,3 +216,13 @@
   - ms/token のプロンプト長に対する増分（128 から 4096 まで）は、GQA8 で +13.2 ms、MHA で +13.8 ms とほぼ同じだった。
   - 推論（未検証）：CPU の SDPA の enable_gqa 経路が KV を全ヘッド分に展開しているため、KV 読み出しが減っていない。この場合、GQA ベースラインは実装の制約で不利になっており、GQA との比較は保留する。
 - 主張の範囲：Mac M3、OpenBLAS、fp32、ランダム重み、prompt ≤ 4096、gen = 128 の結果である。品質（層3）は扱っていない。
+
+## 2026-12-07 GQA の KV 読み出し確認用の microbenchmark（--attn）
+
+- 内容：16層分の decode attention（クエリは1位置、マスクなし）を順に実行し、時間と、KV bytes から見た実効帯域を測る。条件は kv_heads=32（MHA）と 8（GQA8）、B=1 と 4、ctx=128、512、2048、4224 である。実装は次の3つを比べる。
+  - sdpa：現行の bench と同じく、SDPA を enable_gqa で呼ぶ。
+  - grouped：KV を共有する4つのクエリヘッドを、長さ4のクエリ列として1回の SDPA に渡す。KV を展開しない。
+  - repeat：repeat_interleave で KV を明示的に展開してから SDPA を呼ぶ。
+  3つの出力が一致することを assert で確かめる。出力先は data/results/attn_cpu{TAG}.csv。
+- 判定基準（事前に固定する）：Mac（OpenBLAS、threads=4）の ctx≥2048 で、grouped が sdpa より20%以上速ければ、「enable_gqa の経路は KV 読み出しを減らしきれていない」と判断する。その場合は bench の decode（n=1、kv≠h）を grouped に切り替え、vanilla_GQA8 を再計測する（提案）。
+- 参考（Linux、MKL、threads=4、計測対象ではない）：ctx=4224、B=1 で、MHA の sdpa は 34.8 ms、GQA8 は sdpa 24.1 ms、grouped 11.6 ms、repeat 210.5 ms だった。enable_gqa は repeat ほど KV を展開してはいないが、grouped の約2倍の時間がかかった。KV が 1/4 なら MHA の 1/4 の時間（約8.7 ms）が期待されるのに対し、grouped は MHA の 1/3 だった。
