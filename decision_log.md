@@ -90,3 +90,20 @@
 - bench_cpu.py は、torch の build の BLAS_INFO を読んで BLAS を判別するようにした。OpenBLAS 以外の結果は、ファイル名に `_<blas>` を付けた別ファイル（例：rows_cpu_accelerate.csv）に書く。env_cpu*.json には blas と、スレッド数を指定した環境変数の値を記録する。
 - スレッド制御は、OpenBLAS では OPENBLAS_NUM_THREADS、Accelerate では VECLIB_MAXIMUM_THREADS を使い、スレッド数ごとに別プロセスで実行する。VECLIB_MAXIMUM_THREADS が AMX 経路にも効くかは未確認である。ceilings の gemm がスレッド数に応じて変わるかで判断する。
 - Accelerate 版の torch は、conda とは別の venv に pip で入れる。PyPI の macOS arm64 wheel が Accelerate を使うかは未確認なので、BLAS_INFO で確かめる。conda-forge で libblas を実行時に差し替える方式は、BLAS_INFO が実際に使われる BLAS を表さないので使わない。
+
+## 2026-12-07 Accelerate 版 torch での ceilings と rows スイープ（Mac）
+
+- 環境：venv に pip で torch を入れた。BLAS_INFO=accelerate。スレッド数は VECLIB_MAXIMUM_THREADS で指定した。
+- ceilings（threads=1/2/4）：
+
+| 項目 | threads=1 | threads=2 | threads=4 |
+|---|---|---|---|
+| gemm4096（GFLOP/s） | 1305 | 1234 | 1258 |
+| gemv（GB/s） | 67.0 | 65.0 | 65.5 |
+| read（GB/s） | 61.5 | 64.3 | 86.4 |
+
+  GEMM は OpenBLAS（threads=4 で 417）の約3倍で、スレッド数に依存しない。AMX を使っていると推定するが、未確認である。VECLIB_MAXIMUM_THREADS は GEMM と GEMV の性能を変えなかった。threads 列は指定値としてだけ扱う。
+- rows スイープの実効帯域（GB/s）：r=1 で 67.8〜68.1、r=2〜16 で 29.2〜31.6。スレッド数による差はない。
+- 観測：r が2以上になると帯域が r=1 の約45%に下がる。この傾向は OpenBLAS（threads=4 で 74→31）とも MKL（Linux で 51→22）とも同じである。3つの BLAS とも、r≥2 での低下率がほぼ同じ（42〜46%）だった。
+- 推論（未検証）：r≥2 で帯域が落ちるのは、特定の BLAS の欠陥ではなく、GEMM の一般的な実装に共通する性質である可能性が高い。候補は、B 行列（重み 436 MB）を詰め直す packing によって DRAM へのアクセスが約2倍になることである。この場合、PHOTON の B=1 decode の速度比が予測の約半分になるのは、汎用 BLAS を使う限り CPU ではどこでも起こりうる。
+- 検証案（提案）：重みを L2 に収まる大きさのタイルに分け、タイルごとに F.linear を呼ぶ。packing が L2 の中で済めば、r≥2 でも r=1 に近い帯域が出るはずである。
