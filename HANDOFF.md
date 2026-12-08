@@ -18,6 +18,8 @@
 
 ## ファイル構成
 
+結果のまとめは `results_layer2.md` にある。
+
 ```
 PHOTON/
 ├── HANDOFF.md            # 本ファイル
