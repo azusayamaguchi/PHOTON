@@ -48,6 +48,10 @@ where $W_r$ is weight traffic associated with matrix multiplications having $r$ 
 
 The improved model predicts relative speedups more accurately, but still underestimates absolute decode times. The underlying cause of reduced skinny-GEMM bandwidth remains unresolved; cache-sized tiling experiments did not support the hypothesis that additional DRAM traffic from packing was sufficient to explain it.
 
+![Effective memory bandwidth by matrix shape](data/results/fig7_bw_rows.png)
+
+![Measured and predicted inference speedups](data/results/fig4_speedup.png)
+
 ## Experimental design
 
 - **Analytical model:** FLOPs, weight traffic and KV cache traffic as functions of batch size and sequence length.
@@ -79,14 +83,36 @@ src/
   summarize.py    # Aggregation and performance predictions
   roofline.py     # Roofline visualization
   figures.py      # Performance and prediction-error plots
-data/results/    # Benchmark results, environment metadata and figures
-results_layer2.md # Detailed experimental report (Japanese)
-decision_log.md   # Methodological decisions and validation (Japanese)
+data/results/
+  bench_cpu.csv   # Raw model benchmark measurements
+  summary_cpu.csv # Aggregated results and predictions
+  cost_model.csv  # Analytical cost estimates
+  *_cpu.csv       # OpenBLAS microbenchmarks
+  *_accelerate.csv # Apple Accelerate microbenchmarks
+  env_*.json      # Experimental environment metadata
+  roofline_cpu.png
 ```
 
 ## Reproducing the experiments
 
-Requirements: Python, PyTorch >= 2.5, pandas and matplotlib. The reported benchmarks used PyTorch 2.11.0.
+Requirements: Python, PyTorch >= 2.5, NumPy, pandas and matplotlib.
+The reported benchmarks used PyTorch 2.11.0.
+
+### Reproducing the analysis from existing results
+
+The repository includes benchmark measurements, analytical cost estimates,
+microbenchmark results and experimental environment metadata in `data/results/`.
+
+To regenerate the analysis and figures without rerunning the benchmarks,
+run from the repository root:
+
+```bash
+python src/summarize.py
+python src/roofline.py
+python src/figures.py
+```
+
+### Running the CPU benchmarks
 
 Run from the repository root:
 
@@ -101,9 +127,22 @@ python src/roofline.py
 python src/figures.py
 ```
 
-Additional microbenchmarks are available through `--tiles` and `--attn`. Benchmark outputs are written to `data/results/`. The main benchmark CSV is appended to on each run; use a clean output dataset when reproducing results to avoid mixing measurements from different configurations or software versions.
+Additional microbenchmarks are available:
 
-For numerical results and methodological details, see [results_layer2.md](results_layer2.md) and [decision_log.md](decision_log.md).
+```bash
+python src/bench_cpu.py --tiles --threads 4
+python src/bench_cpu.py --attn --threads 4
+```
+
+Benchmark outputs are written to `data/results/`.
+The main benchmark CSV is appended to on each run.
+Archive the existing results and use a clean output dataset when running
+new benchmarks to avoid mixing measurements from different hardware
+configurations or software versions.
+
+The analysis and visualization pipeline currently targets
+OpenBLAS benchmark outputs. Apple Accelerate microbenchmark
+results are also included for comparison.
 
 ## Scope and limitations
 
